@@ -15,11 +15,11 @@ It was at-home-tools' `sessionnote` package until shared packages got repositori
 ## Using it
 
 ```text
-require github.com/romaine-life/sessionnote v0.1.0
+require forgejo.romaine.life/romaine-life/sessionnote v0.1.0
 ```
 
 ```go
-import "github.com/romaine-life/sessionnote"
+import "forgejo.romaine.life/romaine-life/sessionnote"
 ```
 
 ## Testing
