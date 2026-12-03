@@ -22,9 +22,41 @@ require forgejo.romaine.life/romaine-life/sessionnote v0.1.0
 import "forgejo.romaine.life/romaine-life/sessionnote"
 ```
 
+**Rust** (`sessionnote`, by git tag): a Go module and a Rust crate (`rust/`) with the same
+behavior, taken as [logline](https://forgejo.romaine.life/romaine-life/logline) is. The Go goes
+when its last Go importer has converted
+([ATT-52](https://openproject.home.romaine.life/wp/ATT-52)).
+
+```toml
+sessionnote = { git = "https://forgejo.romaine.life/romaine-life/sessionnote", tag = "v0.1.2" }
+```
+
+```rust
+let notes = Arc::new(sessionnote::Outbox::new(dir, Box::new(|| token("session-index"))));
+std::thread::spawn({ let n = notes.clone(); move || n.run() }); // sends what later keeps
+notes.later(&sessionnote::Note { logs: vec![day.into()], ..Default::default() })?;
+```
+
+| Go | Rust |
+| --- | --- |
+| `New(dir, token)` | `Outbox::new(dir, token)`; `token` is `Fn() -> Result<String, _>` |
+| `Outbox{Dir, Token, URL, HTTP}` | `dir`, `token`, `url`, `http` (a `netclient::Client`) |
+| `Later(n)`, `Send(ctx, n)`, `Flush(ctx)` | `later(&n)`, `send(&n)`, `flush()` |
+| `Run(ctx)` until the context ends | `run()` until `stop()` |
+| `Problem()` | `problem()`, an `Option<Error>` |
+| `Note{Transcripts, Logs}` | `Note { transcripts, logs }` |
+
+The two read and write the same note files, so a Go writer and a Rust one can share an outbox.
+A note file is read as Go's `encoding/json` reads it (keys in any case, a `null` emptying a
+list, Go's error wording) and a note is sent as Go writes it, byte for byte. Measured against
+the Go on 229 scripted outboxes (378 calls; notes with escapes and non-ASCII names; well-formed,
+malformed and odd note files; every answer from session-index): the 214 requests session-index
+received, the errors returned and the files left are identical, but for an outbox URL that
+doesn't parse, where Go fails making the request and Rust fails sending it, in other words.
+
 ## Testing
 
-`go test ./...`, against `httptest` servers.
+`go test ./...` and `cargo test`, against local test servers.
 
 ## Shipping
 
