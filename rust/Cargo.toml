@@ -8,10 +8,16 @@ repository = "https://forgejo.romaine.life/romaine-life/sessionnote"
 publish = false
 
 [dependencies]
+# A note read and written as Go's encoding/json does.
+gojson = { git = "https://forgejo.romaine.life/romaine-life/gojson", tag = "v0.1.0" }
 # A note file's random name, from the operating system's generator as Go's crypto/rand reads it.
 getrandom = "0.3"
 # The call to session-index, built for slow, lossy links, as the Go's netclient is.
 netclient = { git = "https://forgejo.romaine.life/romaine-life/netclient", tag = "v0.1.2" }
+serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# The comparison with Go reads the cases Go wrote (compare.rs).
+serde_json = "1.0.154"

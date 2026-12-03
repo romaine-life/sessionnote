@@ -8,9 +8,8 @@
 //! Go's notes and Rust's are the same files, so a Go writer and a Rust one can share an
 //! outbox while both exist.
 
-mod gojson;
-mod goscan;
-mod govalue;
+#[cfg(test)]
+mod compare;
 #[cfg(test)]
 mod tests;
 
@@ -21,91 +20,38 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use govalue::GoValue;
-
 /// session-index's note endpoint.
 pub const URL: &str = "https://session-index.home.romaine.life/changed";
 
-/// Names files that grew, each relative to its share's root with forward slashes:
-/// transcripts and launches under claude-transcripts, days of logs under app-logs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Note {
-    pub transcripts: Vec<String>,
-    pub logs: Vec<String>,
+gojson::go_struct! {
+    /// Names files that grew, each relative to its share's root with forward slashes:
+    /// transcripts and launches under claude-transcripts, days of logs under app-logs.
+    pub struct Note as "sessionnote.Note" {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub transcripts: Vec<String> = "transcripts" as "[]string",
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub logs: Vec<String> = "logs" as "[]string",
+    }
 }
+
+impl Eq for Note {}
 
 impl Note {
     fn empty(&self) -> bool {
         self.transcripts.is_empty() && self.logs.is_empty()
     }
 
-    /// The note as Go's `json.Marshal` writes it, an empty list left out.
+    /// The note as Go's `json.Marshal` writes it, an empty list left out (gojson).
     fn to_json(&self) -> String {
-        let mut out = String::from("{");
-        for (name, list) in [("transcripts", &self.transcripts), ("logs", &self.logs)] {
-            if list.is_empty() {
-                continue;
-            }
-            if out.len() > 1 {
-                out.push(',');
-            }
-            gojson::string(&mut out, name);
-            out.push_str(":[");
-            for (i, s) in list.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                gojson::string(&mut out, s);
-            }
-            out.push(']');
-        }
-        out.push('}');
-        out
+        let b = gojson::marshal(self).expect("a note of strings always writes");
+        String::from_utf8(b).expect("gojson writes UTF-8")
     }
 
-    /// A note file read as Go's `json.Unmarshal` reads it into a `Note`: keys in any case,
-    /// a null emptying a list, a null in a list an empty name, and the first value of the
-    /// wrong type the error, in Go's words.
+    /// A note file read as Go's `json.Unmarshal` reads it into a `Note` (gojson): keys in
+    /// any case, a null emptying a list, a null in a list an empty name, and the first
+    /// value of the wrong type the error, in Go's words.
     fn from_json(data: &[u8]) -> Result<Note, String> {
-        let v = GoValue::parse(data)?;
-        let mut note = Note::default();
-        let mut first_err = None;
-        for (key, value) in govalue::object(&v, "sessionnote.Note")? {
-            let (list, field) = if govalue::is(key, "transcripts") {
-                (&mut note.transcripts, "Note.transcripts")
-            } else if govalue::is(key, "logs") {
-                (&mut note.logs, "Note.logs")
-            } else {
-                continue;
-            };
-            match value {
-                GoValue::Null => list.clear(),
-                GoValue::Array(items) => {
-                    list.clear();
-                    for item in items {
-                        list.push(match item {
-                            GoValue::String(s) => s.clone(),
-                            GoValue::Null => String::new(),
-                            other => {
-                                first_err.get_or_insert_with(|| {
-                                    govalue::field_error(other.kind(), field, "string")
-                                });
-                                String::new()
-                            }
-                        });
-                    }
-                }
-                other => {
-                    first_err.get_or_insert_with(|| {
-                        govalue::field_error(other.kind(), field, "[]string")
-                    });
-                }
-            }
-        }
-        match first_err {
-            Some(err) => Err(err),
-            None => Ok(note),
-        }
+        gojson::unmarshal(data).map_err(|e| e.to_string())
     }
 }
 

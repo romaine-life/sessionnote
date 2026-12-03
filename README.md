@@ -58,6 +58,14 @@ doesn't parse, where Go fails making the request and Rust fails sending it, in o
 
 `go test ./...` and `cargo test`, against local test servers.
 
+The comparison with Go runs only when `CMP_DIR` names a scratch folder: `go test -run
+TestCompare .` writes generated note files and notes with Go's answers there, and `cargo test
+compare -- --nocapture` checks the crate against them. On 2026-12-03 (Go 1.26.4), with the
+crate on [gojson](https://forgejo.romaine.life/romaine-life/gojson) v0.1.0 in place of its own
+copy of Go's JSON code: 8,000 cases (5,000 texts through `json.Unmarshal`, keys in any case,
+repeats, nulls, wrong types and broken JSON among them; 3,000 notes through `json.Marshal`);
+every answer Go's. A name that isn't UTF-8 isn't among them: a Rust `String` can't hold one.
+
 ## Shipping
 
 A library: the `release-module` topic in
