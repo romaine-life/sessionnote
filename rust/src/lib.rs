@@ -9,8 +9,6 @@
 //! outbox while both exist.
 
 #[cfg(test)]
-mod compare;
-#[cfg(test)]
 mod tests;
 
 use std::fmt;

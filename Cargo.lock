@@ -906,7 +906,6 @@ dependencies = [
  "gojson",
  "netclient",
  "serde",
- "serde_json",
  "tempfile",
 ]
 
