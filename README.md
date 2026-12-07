@@ -1,8 +1,8 @@
 # sessionnote
 
-> A library of [ordos](https://forgejo.romaine.life/ordos/ordos): ordos is its first consumer,
+> A library of [ordos](https://forgejo.romaine.life/ix/ix): ordos is its first consumer,
 > and what ordos needs decides a change here. Repositories outside ordos use it too, from
-> `forgejo.romaine.life/ordos/sessionnote`; what they need comes second.
+> `forgejo.romaine.life/ix/sessionnote`; what they need comes second.
 
 Tells session-index which files a writer just wrote to its shares
 ([AHT-107](https://openproject.home.romaine.life/wp/AHT-107)). session-index reads the shares over the
@@ -10,7 +10,7 @@ network, where it can't see other machines' writes, so each writer sends a note 
 and session-index reads them from the place it stored. A note waits in an outbox until session-index
 accepts it; the writer's next write sends it again, and session-index's own start reads everything
 it missed, so nothing runs on a timer. Its calls go through
-[netclient](https://forgejo.romaine.life/ordos/netclient).
+[netclient](https://forgejo.romaine.life/ix/netclient).
 
 It was at-home-tools' `sessionnote` package until shared packages got repositories of their own
 ([AGT-85](https://openproject.home.romaine.life/wp/AGT-85),
@@ -19,20 +19,20 @@ It was at-home-tools' `sessionnote` package until shared packages got repositori
 ## Using it
 
 ```text
-require forgejo.romaine.life/ordos/sessionnote v0.1.0
+require forgejo.romaine.life/ix/sessionnote v0.1.0
 ```
 
 ```go
-import "forgejo.romaine.life/ordos/sessionnote"
+import "forgejo.romaine.life/ix/sessionnote"
 ```
 
 **Rust** (`sessionnote`, by git tag): a Go module and a Rust crate (`rust/`) with the same
-behavior, taken as [logline](https://forgejo.romaine.life/ordos/logline) is. The Go goes
+behavior, taken as [logline](https://forgejo.romaine.life/ix/logline) is. The Go goes
 when its last Go importer has converted
 ([ATT-52](https://openproject.home.romaine.life/wp/ATT-52)).
 
 ```toml
-sessionnote = { git = "https://forgejo.romaine.life/ordos/sessionnote", tag = "v0.1.2" }
+sessionnote = { git = "https://forgejo.romaine.life/ix/sessionnote", tag = "v0.1.2" }
 ```
 
 ```rust
@@ -65,7 +65,7 @@ doesn't parse, where Go fails making the request and Rust fails sending it, in o
 The comparison with Go runs only when `CMP_DIR` names a scratch folder: `go test -run
 TestCompare .` writes generated note files and notes with Go's answers there, and `cargo test
 compare -- --nocapture` checks the crate against them. On 2026-12-03 (Go 1.26.4), with the
-crate on [gojson](https://forgejo.romaine.life/ordos/gojson) v0.1.0 in place of its own
+crate on [gojson](https://forgejo.romaine.life/ix/gojson) v0.1.0 in place of its own
 copy of Go's JSON code: 8,000 cases (5,000 texts through `json.Unmarshal`, keys in any case,
 repeats, nulls, wrong types and broken JSON among them; 3,000 notes through `json.Marshal`);
 every answer Go's. A name that isn't UTF-8 isn't among them: a Rust `String` can't hold one.

@@ -4,16 +4,16 @@ version = "0.1.7"
 edition = "2024"
 description = "Tells session-index which files a writer just wrote to its shares, as the Go package does"
 license = "MIT"
-repository = "https://forgejo.romaine.life/ordos/sessionnote"
+repository = "https://forgejo.romaine.life/ix/sessionnote"
 publish = false
 
 [dependencies]
 # A note read and written as Go's encoding/json does.
-gojson = { git = "https://forgejo.romaine.life/ordos/gojson" }
+gojson = { git = "https://forgejo.romaine.life/ix/gojson" }
 # A note file's random name, from the operating system's generator as Go's crypto/rand reads it.
 getrandom = "0.3"
 # The call to session-index, built for slow, lossy links, as the Go's netclient is.
-netclient = { git = "https://forgejo.romaine.life/ordos/netclient" }
+netclient = { git = "https://forgejo.romaine.life/ix/netclient" }
 serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]

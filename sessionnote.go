@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"forgejo.romaine.life/ordos/netclient"
+	"forgejo.romaine.life/ix/netclient"
 )
 
 // URL is session-index's note endpoint.

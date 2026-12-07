@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.romaine.life/ordos/netclient"
+	"forgejo.romaine.life/ix/netclient"
 )
 
 // index is a stand-in session-index: it answers with status and keeps what it accepted.
