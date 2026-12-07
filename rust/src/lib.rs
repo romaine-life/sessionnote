@@ -1,12 +1,9 @@
-//! Tells session-index which files a writer just wrote to its shares (AHT-107, SESSIDX-6),
-//! as the Go package does. session-index reads the shares over the network, where it can't
+//! Tells session-index which files a writer just wrote to its shares (AHT-107, SESSIDX-6).
+//! session-index reads the shares over the network, where it can't
 //! see other machines' writes, so each writer sends a note naming the files, and
 //! session-index reads them from the place it stored. A note waits in an outbox until
 //! session-index accepts it; the writer's next write sends it again, and session-index's own
 //! start reads everything it missed, so nothing runs on a timer.
-//!
-//! Go's notes and Rust's are the same files, so a Go writer and a Rust one can share an
-//! outbox while both exist.
 
 #[cfg(test)]
 mod tests;

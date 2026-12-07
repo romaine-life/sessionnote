@@ -14,25 +14,18 @@ it missed, so nothing runs on a timer. Its calls go through
 
 It was at-home-tools' `sessionnote` package until shared packages got repositories of their own
 ([AGT-85](https://openproject.home.romaine.life/wp/AGT-85),
-[AHT-258](https://openproject.home.romaine.life/wp/AHT-258)).
+[AHT-258](https://openproject.home.romaine.life/wp/AHT-258)), then a Go module with this Rust crate
+beside it until log-ship and claude-transcripts, its last Go users, became Rust
+([LOGSHIP-2](https://openproject.home.romaine.life/wp/LOGSHIP-2),
+[ORD-118](https://openproject.home.romaine.life/wp/ORD-118)). Its Go releases (up to v0.1.9) keep
+their tags.
 
 ## Using it
 
-```text
-require forgejo.romaine.life/ix/sessionnote v0.1.0
-```
-
-```go
-import "forgejo.romaine.life/ix/sessionnote"
-```
-
-**Rust** (`sessionnote`, by git tag): a Go module and a Rust crate (`rust/`) with the same
-behavior, taken as [logline](https://forgejo.romaine.life/ix/logline) is. The Go goes
-when its last Go importer has converted
-([ATT-52](https://openproject.home.romaine.life/wp/ATT-52)).
+By git tag:
 
 ```toml
-sessionnote = { git = "https://forgejo.romaine.life/ix/sessionnote", tag = "v0.1.2" }
+sessionnote = { git = "https://forgejo.romaine.life/ix/sessionnote", tag = "<the latest release tag>" }
 ```
 
 ```rust
@@ -41,18 +34,13 @@ std::thread::spawn({ let n = notes.clone(); move || n.run() }); // sends what la
 notes.later(&sessionnote::Note { logs: vec![day.into()], ..Default::default() })?;
 ```
 
-| Go | Rust |
-| --- | --- |
-| `New(dir, token)` | `Outbox::new(dir, token)`; `token` is `Fn() -> Result<String, _>` |
-| `Outbox{Dir, Token, URL, HTTP}` | `dir`, `token`, `url`, `http` (a `netclient::Client`) |
-| `Later(n)`, `Send(ctx, n)`, `Flush(ctx)` | `later(&n)`, `send(&n)`, `flush()` |
-| `Run(ctx)` until the context ends | `run()` until `stop()` |
-| `Problem()` | `problem()`, an `Option<Error>` |
-| `Note{Transcripts, Logs}` | `Note { transcripts, logs }` |
+- `Outbox::new(dir, token)`, `token` a `Fn() -> Result<String, _>`; its `dir`, `token`, `url` and
+  `http` (a `netclient::Client`).
+- `later(&n)`, `send(&n)`, `flush()`; `run()` until `stop()`; `problem()`, an `Option<Error>`.
+- `Note { transcripts, logs }`.
 
-The two read and write the same note files, so a Go writer and a Rust one can share an outbox.
-A note file is read as Go's `encoding/json` reads it (keys in any case, a `null` emptying a
-list, Go's error wording) and a note is sent as Go writes it, byte for byte. Measured against
+A note file is read as Go's `encoding/json` read it (keys in any case, a `null` emptying a
+list, Go's error wording) and a note is sent as the Go module wrote it, byte for byte. Measured against
 the Go on 229 scripted outboxes (378 calls; notes with escapes and non-ASCII names; well-formed,
 malformed and odd note files; every answer from session-index): the 214 requests session-index
 received, the errors returned and the files left are identical, but for an outbox URL that
@@ -60,7 +48,7 @@ doesn't parse, where Go fails making the request and Rust fails sending it, in o
 
 ## Testing
 
-`go test ./...` and `cargo test`, against local test servers.
+`cargo test`, against local test servers.
 
 A note name that isn't UTF-8 can't be read: a Rust `String` can't hold one.
 
@@ -68,6 +56,4 @@ A note name that isn't UTF-8 can't be read: a Rust `String` can't hold one.
 
 A library: the `release-module` topic in
 [pipeline-templates](https://forgejo.romaine.life/romaine-life/pipeline-templates)' `fleet.json`
-tags each merge that changes the code, and every fleet repository whose `go.mod` requires it
-gets a take-up. Forgejo pushes it to its public GitHub copy, which `proxy.golang.org` serves to
-builds outside CI.
+tags each merge that changes the code, and programs outside the world take it by that git tag.

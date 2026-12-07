@@ -2,7 +2,7 @@
 name = "sessionnote"
 version = "0.1.7"
 edition = "2024"
-description = "Tells session-index which files a writer just wrote to its shares, as the Go package does"
+description = "Tells session-index which files a writer just wrote to its shares"
 license = "MIT"
 repository = "https://forgejo.romaine.life/ix/sessionnote"
 publish = false
