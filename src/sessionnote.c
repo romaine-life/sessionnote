@@ -63,7 +63,7 @@ static void note_waiting(str dir, struct platform_buf_list *paths) {
     struct platform_buf_list names;
     platform_buf_list_init(&names, alloc_heap());
     struct error err;
-    if (platform_dir_list(dir, &names, &err) == status_ok) {
+    if (platform_dir_list(dir, &names, &err) == status_ok && names.len > 0) {
         qsort(names.items, names.len, sizeof *names.items, note_compare);
         for (size_t i = 0; i < names.len; i++) {
             str name = buf_str(&names.items[i]);
