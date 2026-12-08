@@ -1,0 +1,12 @@
+# What sessionnote builds against (pipeline-templates suites/c/uses.mjs): a world component as
+# <owner/repo>, an outside library by its name on the world's list (ix/ix release/outside.pin).
+ix/base
+# A note read and written as JSON.
+ix/decl
+# The post to session-index, built for slow, lossy links.
+ix/netclient
+# The outbox's files, the note names' clock and random bytes, and the run loop's lock.
+ix/platform
+# platform's core.h names logline's levels in its log calls, so sessionnote reads logline's header
+# through it.
+ix/logline
