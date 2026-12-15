@@ -2,7 +2,7 @@
 // local port (server.h), and the note files read and written as decl reads and writes them.
 #include "sessionnote.h"
 
-#include <ammon_test.h>
+#include <test_harness.h>
 #include <stdio.h>
 #include <string.h>
 

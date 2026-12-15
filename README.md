@@ -20,8 +20,8 @@ It was at-home-tools' `sessionnote` package until shared packages got repositori
 
 **C** (`include/sessionnote.h`, a component of the ix world, ORD-129, ORD-204; it replaced the
 Rust crate, which is in this repository's history up to `bf539e5`). A world component builds it in
-through Ammon (`--with ix/sessionnote=<checkout>`, beside ix/base, ix/decl, ix/netclient and
-ix/platform):
+through anvil/builder, beside ix/base, ix/decl, ix/netclient and
+ix/platform:
 
 ```c
 #include "sessionnote.h"
@@ -65,7 +65,7 @@ import "forgejo.romaine.life/ix/sessionnote"
 
 ## Testing
 
-The C's tests run in the Ammon build, against a local test server; `go test ./...` runs the Go's.
+The C's tests run in the build, against a local test server; `go test ./...` runs the Go's.
 
 ## Shipping
 
