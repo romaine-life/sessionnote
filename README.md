@@ -20,7 +20,7 @@ It was at-home-tools' `sessionnote` package until shared packages got repositori
 
 **C** (`include/sessionnote.h`, a component of the ix world, ORD-129, ORD-204; it replaced the
 Rust crate, which is in this repository's history up to `bf539e5`). A world component builds it in
-through anvil/builder, beside ix/base, ix/decl, ix/netclient and
+through ix/builder, beside ix/base, ix/decl, ix/netclient and
 ix/platform:
 
 ```c
