@@ -1,5 +1,6 @@
 // The outbox: notes kept as files until session-index accepts them, and the post that sends them.
 #include "sessionnote.h"
+#include "sessionnote_doors.h"
 
 #include <stdlib.h>
 
@@ -199,7 +200,10 @@ STATUS static enum status note_post(struct sessionnote_outbox *o, const struct s
             .replay = netclient_replay_idempotent,
         };
         struct netclient_error e;
-        if (netclient_send(o->http, &req, &response, &e) != status_ok) {
+        // session-index's door (doors.h), or a test's stand-in on loopback.
+        struct decl_door_test stand_in;
+        bool test = decl_door_stand_in(req.url, &stand_in);
+        if (sessionnote_door_session_index(test ? &stand_in : nullptr, o->http, &req, &response, &e) != status_ok) {
             str t = netclient_error_text(&e);
             error_set(err, "sending session-index a note: %.*s", (int)t.len, t.ptr);
             s = status_failed;
