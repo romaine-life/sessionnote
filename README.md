@@ -19,7 +19,7 @@ It was at-home-tools' `sessionnote` package until shared packages got repositori
 
 **C** (`include/sessionnote.h`, a component of the ix world, ORD-129, ORD-204; it replaced the
 Rust crate, which is in this repository's history up to `bf539e5`, and the Go module, up to
-`7e99068`). Its callers run inside ix (homesvc's role, nas's `ship`):
+`7e99068`). Its caller runs inside ix (nas's `ship`):
 
 ```c
 #include "sessionnote.h"
