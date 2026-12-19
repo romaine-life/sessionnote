@@ -13,6 +13,9 @@
 
 #include "records/records.h"
 #include "records/records.inc"
+#include "save.h"
+#include "save/save.h"
+#include "save/save.inc"
 
 DECL_DESCRIBE(sessionnote_note, SESSIONNOTE_NOTE);
 
@@ -164,6 +167,7 @@ static void note_carry_over(struct sessionnote_outbox *o, struct house_host *h) 
 
 // The house the notes are kept on, at first use: this PC's member unless one was given, its type
 // declared and the old folder carried over. Waited for once; after that, there or not at once.
+// Nothing waits on a house that can't take a change: nullptr, with why, when it can't now.
 static struct house_host *note_house(struct sessionnote_outbox *o, struct error *err) {
     platform_mutex_lock(&o->house_lock);
     struct house_host *h = o->house;
@@ -173,32 +177,155 @@ static struct house_host *note_house(struct sessionnote_outbox *o, struct error 
             o->house_waited = true;
             o->house_pc = h != nullptr;
         }
-        if (h != nullptr && sessionnote_rec_records_declare(h, err) == status_ok) {
+        if (h != nullptr && o->house_pc && !house_pc_reaches(err)) {
+            h = nullptr;
+        } else if (h != nullptr && sessionnote_rec_records_declare(h, err) == status_ok) {
             note_carry_over(o, h);
             o->house = h;
             o->house_ready = true;
         } else {
             h = nullptr;
         }
+    } else if (o->house_pc && !house_pc_reaches(err)) {
+        h = nullptr;
     }
     platform_mutex_unlock(&o->house_lock);
-    if (h != nullptr && o->house_pc && !house_pc_reaches(err)) {
-        return nullptr; // nothing can be changed now: say so rather than wait
-    }
     return h;
 }
 
-// Keeps n as a record of its own.
+// ---- The notes held while the house can't take them (ix/save), one save a process
+
+static struct {
+    struct platform_mutex lock;
+    size_t users;
+    struct save_file file;
+} note_held = {.lock = PLATFORM_MUTEX_INIT};
+
+// The process's save, opened by the first outbox that needs it (at its save_at, for a test), under
+// note_held.lock.
+STATUS static enum status note_held_join(struct sessionnote_outbox *o, struct error *err) {
+    if (o->held_joined) {
+        return status_ok;
+    }
+    if (note_held.users == 0) {
+        bool elsewhere = false;
+        enum status s = o->save_at.len > 0
+                            ? save_open_at(buf_str(&o->save_at), sessionnote_saved_save_declaration, &note_held.file,
+                                           &elsewhere, err)
+                            : save_open(STR("sessionnote"), sessionnote_saved_save_declaration, &note_held.file,
+                                        &elsewhere, err);
+        if (s != status_ok) {
+            return status_failed;
+        }
+    }
+    note_held.users++;
+    o->held_joined = true;
+    return status_ok;
+}
+
+static void note_held_leave(struct sessionnote_outbox *o) {
+    platform_mutex_lock(&note_held.lock);
+    if (o->held_joined && --note_held.users == 0) {
+        save_close(&note_held.file);
+    }
+    o->held_joined = false;
+    platform_mutex_unlock(&note_held.lock);
+}
+
+// n, held under key until the house takes it.
+STATUS static enum status note_hold(struct sessionnote_outbox *o, str key, const struct sessionnote_note *n,
+                                    struct error *err) {
+    platform_mutex_lock(&note_held.lock);
+    struct sessionnote_saved_save s = {0};
+    enum save_got got;
+    enum status st = note_held_join(o, err);
+    if (st == status_ok) {
+        st = save_read(&note_held.file, alloc_heap(), &sessionnote_saved_save_desc, &s, &got, err);
+    }
+    if (st == status_ok) {
+        struct sessionnote_saved_held *h = lang_list_push(alloc_heap(), &sessionnote_saved_held_desc, &s.held);
+        h->key = lang_str_copy(alloc_heap(), key);
+        for (size_t i = 0; i < n->transcripts.len; i++) {
+            lang_strs_push(alloc_heap(), &h->transcripts, buf_str(&n->transcripts.items[i]));
+        }
+        for (size_t i = 0; i < n->logs.len; i++) {
+            lang_strs_push(alloc_heap(), &h->logs, buf_str(&n->logs.items[i]));
+        }
+        st = save_write(&note_held.file, &sessionnote_saved_save_desc, &s, err);
+    }
+    lang_clear(alloc_heap(), &sessionnote_saved_save_desc, &s);
+    platform_mutex_unlock(&note_held.lock);
+    return st;
+}
+
+// Puts each held note on the records, in the order they were held, and keeps in the save what
+// wasn't: ok when none is held now.
+STATUS static enum status note_land(struct sessionnote_outbox *o, struct error *err) {
+    platform_mutex_lock(&note_held.lock);
+    struct sessionnote_saved_save s = {0};
+    enum save_got got;
+    enum status st = note_held_join(o, err);
+    if (st == status_ok) {
+        st = save_read(&note_held.file, alloc_heap(), &sessionnote_saved_save_desc, &s, &got, err);
+    }
+    struct house_host *house = nullptr;
+    if (st == status_ok && s.held.len > 0 && (house = note_house(o, err)) == nullptr) {
+        st = status_failed;
+    }
+    size_t landed = 0;
+    while (st == status_ok && landed < s.held.len) {
+        const struct sessionnote_saved_held *h = &s.held.items[landed];
+        struct sessionnote_rec_note r = {.transcripts = h->transcripts, .logs = h->logs};
+        uint64_t v = 0;
+        bool stale = false;
+        if (sessionnote_rec_note_put(house, h->key, &r, &v, &stale, err) != status_ok && !stale) {
+            st = status_failed;
+        } else {
+            landed++;
+        }
+    }
+    if (landed > 0) {
+        struct sessionnote_saved_save rest = {.held = {&s.held.items[landed], s.held.len - landed}};
+        struct error e;
+        if (save_write(&note_held.file, &sessionnote_saved_save_desc, &rest, &e) != status_ok && st == status_ok) {
+            *err = e;
+            st = status_failed;
+        }
+    }
+    lang_clear(alloc_heap(), &sessionnote_saved_save_desc, &s);
+    platform_mutex_unlock(&note_held.lock);
+    return st;
+}
+
+static enum retry_try note_land_try(void *ctx, uint32_t attempt, struct error *err) {
+    (void)attempt;
+    return note_land(ctx, err) == status_ok ? retry_done : retry_again;
+}
+
+// The house can't say when it takes changes again, so the held notes are tried at retry's pace
+// for a while, and again from the next note kept.
+static const struct retry_plan note_land_plan = {
+    .what = STR("putting the held session-index notes on the house"),
+    .limit_ms = 30ULL * 60 * 1000,
+    .first_pause_ms = 1000,
+    .max_pause_ms = 30000,
+};
+
+// Keeps n as a record of its own, or holds it in the save while the house can't take it.
 STATUS static enum status note_keep(struct sessionnote_outbox *o, const struct sessionnote_note *n,
                                     struct error *err) {
-    struct house_host *h = note_house(o, err);
-    if (h == nullptr) {
-        return status_failed;
-    }
     struct buf key;
     buf_init(&key, alloc_heap());
     note_key(&key);
-    enum status s = note_put(h, buf_str(&key), n, err);
+    struct error why;
+    struct house_host *h = note_house(o, &why);
+    enum status s = h != nullptr && note_put(h, buf_str(&key), n, &why) == status_ok ? status_ok : status_failed;
+    if (s != status_ok && note_hold(o, buf_str(&key), n, err) == status_ok) {
+        s = status_ok;
+    } else if (s != status_ok) {
+        struct error e = *err;
+        error_set(err, "%s; and held: %s", why.text, e.text);
+    }
     buf_drop(&key);
     return s;
 }
@@ -401,9 +528,11 @@ void sessionnote_outbox_init(struct sessionnote_outbox *o, str dir, sessionnote_
     *o = (struct sessionnote_outbox){.token = token, .token_ctx = token_ctx, .http = netclient_shared()};
     buf_init(&o->dir, alloc_heap());
     buf_put(&o->dir, dir);
+    buf_init(&o->save_at, alloc_heap());
     buf_init(&o->url, alloc_heap());
     buf_put(&o->url, STR(SESSIONNOTE_URL));
     buf_init(&o->carried, alloc_heap());
+    o->stop = retry_stop_new();
     platform_mutex_init(&o->house_lock);
     platform_mutex_init(&o->flushing);
     platform_mutex_init(&o->wake);
@@ -412,13 +541,16 @@ void sessionnote_outbox_init(struct sessionnote_outbox *o, str dir, sessionnote_
 }
 
 void sessionnote_outbox_drop(struct sessionnote_outbox *o) {
+    note_held_leave(o);
     platform_mutex_finish(&o->last_lock);
     platform_cond_finish(&o->woken);
     platform_mutex_finish(&o->wake);
     platform_mutex_finish(&o->flushing);
     platform_mutex_finish(&o->house_lock);
+    retry_stop_free(o->stop);
     buf_drop(&o->carried);
     buf_drop(&o->url);
+    buf_drop(&o->save_at);
     buf_drop(&o->dir);
 }
 
@@ -436,7 +568,21 @@ enum status sessionnote_later(struct sessionnote_outbox *o, const struct session
     return status_ok;
 }
 
+static void note_said(struct sessionnote_outbox *o, bool failed, const struct error *e) {
+    platform_mutex_lock(&o->last_lock);
+    o->failed = failed;
+    if (failed) {
+        o->last = *e;
+    }
+    platform_mutex_unlock(&o->last_lock);
+}
+
 void sessionnote_run(struct sessionnote_outbox *o) {
+    struct error e;
+    // What was held before (an earlier run's too) goes on the records first, once the house takes it.
+    if (retry_run(&note_land_plan, o->stop, note_land_try, o, &e) != status_ok && !retry_stopped(o->stop)) {
+        note_said(o, true, &e);
+    }
     for (;;) {
         platform_mutex_lock(&o->wake);
         while (!o->pending && !o->stopped) {
@@ -448,14 +594,14 @@ void sessionnote_run(struct sessionnote_outbox *o) {
         if (stopped) {
             return;
         }
-        struct error e;
-        bool failed = sessionnote_flush(o, &e) != status_ok;
-        platform_mutex_lock(&o->last_lock);
-        o->failed = failed;
-        if (failed) {
-            o->last = e;
+        bool failed = retry_run(&note_land_plan, o->stop, note_land_try, o, &e) != status_ok;
+        if (retry_stopped(o->stop)) {
+            return;
         }
-        platform_mutex_unlock(&o->last_lock);
+        if (!failed) {
+            failed = sessionnote_flush(o, &e) != status_ok;
+        }
+        note_said(o, failed, &e);
     }
 }
 
@@ -464,6 +610,7 @@ void sessionnote_stop(struct sessionnote_outbox *o) {
     o->stopped = true;
     platform_cond_broadcast(&o->woken);
     platform_mutex_unlock(&o->wake);
+    retry_stop_now(o->stop);
 }
 
 bool sessionnote_problem(struct sessionnote_outbox *o, struct error *out) {

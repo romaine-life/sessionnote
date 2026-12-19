@@ -11,6 +11,7 @@
 #include "house.h"
 #include "netclient.h"
 #include "platform/thread.h"
+#include "retry.h"
 
 // session-index's note endpoint.
 #define SESSIONNOTE_URL "https://session-index.home.romaine.life/changed"
@@ -32,9 +33,15 @@ typedef enum status sessionnote_token_fn(void *ctx, struct buf *token, struct er
 // nullptr at first: this PC's member, house_pc_host, found at first use and waited for once, up
 // to 30 s while ix starts). dir is the folder the notes were kept in as files before: the notes
 // left there are made records at first use, and the folder removed (once, for Nelson's own).
+//
+// A note is never dropped: when the house can't take it now (too few PCs up, or no house yet), it
+// is held in sessionnote's own save (ix/save, the app sessionnote, one a process), and run puts it
+// on the records once the house takes changes again, trying with ix/retry's pace, again at each
+// note kept after that. save_at is a test's own save file (empty: the app's).
 struct sessionnote_outbox {
     struct buf dir;
     struct house_host *house;
+    struct buf save_at;
     sessionnote_token_fn *token;
     void *token_ctx;
     struct buf url;
@@ -43,6 +50,8 @@ struct sessionnote_outbox {
     struct platform_mutex house_lock;
     bool house_ready, house_waited, house_pc;
     struct buf carried; // the old folder's unreadable notes, said by the next flush
+    bool held_joined;   // it shares the process's save of held notes
+    struct retry_stop *stop;
 
     struct platform_mutex flushing;
     struct platform_mutex wake;

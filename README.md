@@ -43,8 +43,13 @@ and waited for once, up to 30 s while ix starts; a test gives its own in `o->hou
 - Every PC holds them, so whichever PC flushes next sends every PC's notes, merged into one post.
   Two flushing at once may send the same names twice; session-index reads them again, which is
   harmless.
-- A note is kept only when the house can take a change now (`house_pc_reaches`): with too few PCs
-  up, `later` fails at once with the house's words rather than wait, and the caller logs it.
+- **A note is never dropped.** When the house can't take a change now (`house_pc_reaches`: too few
+  PCs up, or no house yet), the note is held in sessionnote's own save (ix/save, the app
+  `sessionnote`, `gen/save/save.proto`; one a process, shared by its outboxes) under the key its
+  record will have, and `later` returns at once. `run` puts what is held on the records once the
+  house takes changes again, first at its start (an earlier run's too), then from each note kept:
+  `retry_run` at retry's pace for up to 30 minutes, ended at once by `sessionnote_stop`. The house
+  has no tell for "changes can be made again", so there is nothing for `retry_ready_wait` to wait on.
 - **Carried over once:** the folder given to `sessionnote_outbox_init` is where notes were kept as
   `.json` files before. At first use each is put as a record under its old name and removed, a
   half-written `.tmp` is removed, an unreadable one is removed and said by the next flush, and the
@@ -58,4 +63,5 @@ differences from the Rust are listed on [ORD-204](https://openproject.home.romai
 
 `test/sessionnote_test.c` runs the outbox on a house of its own, against a stand-in session-index on
 a local port (`test/server.h`): notes kept until taken, merged and removed, a malformed one dropped,
-the old folder carried over, and the sender thread.
+the old folder carried over, the sender thread, and a note the house can't take held in the save
+across the outbox's end, then landed and sent.

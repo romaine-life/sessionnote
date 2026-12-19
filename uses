@@ -14,3 +14,7 @@ ix/logline
 ix/language
 # The records' log: this PC's member (house_pc_host).
 ix/house
+# The notes held while the house can't take a change, kept until it can (gen/save.c).
+ix/save
+# The wait until the house takes them again.
+ix/retry

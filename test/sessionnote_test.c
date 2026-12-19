@@ -10,6 +10,8 @@
 #include "house.h"
 #include "platform/core.h"
 #include "platform/file.h"
+#include "save.h"
+#include "save/save.h"
 #include "server.h"
 
 // ---- A stand-in session-index: it answers with status and keeps the bodies it accepted
@@ -89,6 +91,7 @@ static void fixture_open(struct fixture *f) {
     f->o.house = f->host;
     buf_clear(&f->o.url);
     buf_put(&f->o.url, buf_str(&f->url));
+    platform_path_join(&f->o.save_at, buf_str(&f->home), STR("sessionnote.save"));
 }
 
 static void fixture_stop(struct fixture *f) {
@@ -225,5 +228,81 @@ TEST(run_sends_what_later_keeps) {
     EXPECT_EQ(got, 1U);
     EXPECT(!sessionnote_problem(&f.o, &err));
     decl_drop(&sessionnote_note_decl, &n);
+    fixture_stop(&f);
+}
+
+// What the process's save holds: how many notes, and the first one's first log.
+static size_t held_count(struct fixture *f, struct buf *first_log) {
+    struct save_file s;
+    bool elsewhere = false;
+    struct error err;
+    struct buf path;
+    buf_init(&path, alloc_heap());
+    platform_path_join(&path, buf_str(&f->home), STR("sessionnote.save"));
+    if (save_open_at(buf_str(&path), sessionnote_saved_save_declaration, &s, &elsewhere, &err) != status_ok) {
+        fault("sessionnote_test: the save didn't open: %s", error_text(&err).ptr);
+    }
+    buf_drop(&path);
+    struct sessionnote_saved_save saved = {0};
+    enum save_got got;
+    if (save_read(&s, alloc_heap(), &sessionnote_saved_save_desc, &saved, &got, &err) != status_ok) {
+        fault("sessionnote_test: the save didn't read: %s", error_text(&err).ptr);
+    }
+    size_t n = saved.held.len;
+    if (n > 0 && saved.held.items[0].logs.len > 0) {
+        buf_put(first_log, saved.held.items[0].logs.items[0]);
+    }
+    lang_clear(alloc_heap(), &sessionnote_saved_save_desc, &saved);
+    save_close(&s);
+    return n;
+}
+
+// A note the house can't take is never dropped: it is held in the save (here no PC's house is up,
+// as when too few PCs are), kept there across the outbox's end, and put on the records and sent once
+// a house takes it.
+TEST(a_note_the_house_cant_take_is_held_then_lands) {
+    struct fixture f;
+    fixture_start(&f, "held");
+    fixture_open(&f);
+    f.o.house = nullptr;
+    f.o.house_waited = true; // a test has no ix: house_pc_host says at once that it isn't up
+    struct error err;
+    struct sessionnote_note n = note(nullptr, "nelsonpc/feed/2026-12-19.log");
+    EXPECT_EQ(sessionnote_later(&f.o, &n, &err), status_ok);
+    EXPECT_EQ(f.x.bodies.len, 0U);
+    sessionnote_outbox_drop(&f.o);
+    netclient_client_free(f.http);
+    struct buf log;
+    buf_init(&log, alloc_heap());
+    CHECK_EQ(held_count(&f, &log), 1U);
+    EXPECT_STR_EQ(buf_str(&log), STR("nelsonpc/feed/2026-12-19.log"));
+    // The next start, with a house: run lands it and sends it.
+    fixture_open(&f);
+    struct platform_thread *t = nullptr;
+    CHECK(platform_thread_start(run, &f.o, 0, "sessionnote", &t, &err) == status_ok);
+    struct sessionnote_note m = note(nullptr, "nelsonpc/feed/2026-12-20.log");
+    EXPECT_EQ(sessionnote_later(&f.o, &m, &err), status_ok);
+    uint64_t until = platform_timer_ms() + 10000;
+    size_t got = 0;
+    while (got == 0 && platform_timer_ms() < until) {
+        platform_mutex_lock(&f.x.lock);
+        got = f.x.bodies.len;
+        platform_mutex_unlock(&f.x.lock);
+        platform_retry_pause_ms(5);
+    }
+    sessionnote_stop(&f.o);
+    platform_thread_join(t);
+    CHECK_EQ(got, 1U);
+    EXPECT_STR_EQ(buf_str(&f.x.bodies.items[0]),
+                  STR("{\"logs\":[\"nelsonpc/feed/2026-12-19.log\",\"nelsonpc/feed/2026-12-20.log\"]}"));
+    sessionnote_outbox_drop(&f.o);
+    netclient_client_free(f.http);
+    buf_clear(&log);
+    EXPECT_EQ(held_count(&f, &log), 0U);
+    sessionnote_outbox_init(&f.o, STR(""), token, nullptr); // for fixture_stop
+    f.http = netclient_client_new(&(struct netclient_options){.no_retry = true});
+    buf_drop(&log);
+    decl_drop(&sessionnote_note_decl, &n);
+    decl_drop(&sessionnote_note_decl, &m);
     fixture_stop(&f);
 }

@@ -1,0 +1,18 @@
+// What sessionnote keeps in its own save (ix/save, kb c-world-app-save-in-the-language): the notes
+// a writer kept while the house couldn't take a change (too few PCs up), so none is lost. Each goes
+// onto the records (records/records.proto) under its key once the house takes changes again, and
+// leaves the save then. One save a process: every outbox in it shares it.
+syntax = "proto3";
+
+package sessionnote;
+
+// A note held, under the key its record will have.
+message Held {
+  string key = 1;
+  repeated string transcripts = 2;
+  repeated string logs = 3;
+}
+
+message Save {
+  repeated Held held = 1;
+}
