@@ -1,18 +1,31 @@
-// The outbox: notes kept as files until session-index accepts them, and the post that sends them.
+// The outbox: notes kept as records on the house's log until session-index accepts them, and the
+// post that sends them.
 #include "sessionnote.h"
 #include "sessionnote_doors.h"
 
 #include <stdlib.h>
 
+#include "base/codec.h"
+#include "house_pc.h"
 #include "platform/core.h"
 #include "platform/file.h"
 #include "platform/text.h"
+
+#include "records/records.h"
+#include "records/records.inc"
 
 DECL_DESCRIBE(sessionnote_note, SESSIONNOTE_NOTE);
 
 enum : size_t {
     // How much of a refusal's body is kept for its error.
     NOTE_REFUSAL_BODY = 512,
+    // The most notes one post carries, so their removal is one change well under the house's entry.
+    NOTE_BATCH = 4096,
+};
+
+enum : uint64_t {
+    // How long the first use waits for this PC's member while ix starts.
+    NOTE_HOUSE_WAIT_MS = 30000,
 };
 
 static bool note_empty(const struct sessionnote_note *n) {
@@ -22,14 +35,7 @@ static bool note_empty(const struct sessionnote_note *n) {
 // ---- Lists of names
 
 static int note_compare(const void *a, const void *b) {
-    str x = buf_str(a), y = buf_str(b);
-    size_t n = x.len < y.len ? x.len : y.len;
-    for (size_t i = 0; i < n; i++) {
-        if (x.ptr[i] != y.ptr[i]) {
-            return (unsigned char)x.ptr[i] < (unsigned char)y.ptr[i] ? -1 : 1;
-        }
-    }
-    return x.len < y.len ? -1 : x.len > y.len ? 1 : 0;
+    return str_compare(buf_str(a), buf_str(b));
 }
 
 // Go's slices.Sort then slices.Compact.
@@ -49,82 +55,151 @@ static void note_distinct(struct buf *items, size_t *len) {
     *len = kept;
 }
 
-#define NOTE_APPEND(to, from)                                                                                          \
-    for (size_t i_ = 0; i_ < (from).len; i_++) {                                                                       \
-        struct buf *item_ = DECL_PUSH((to), alloc_heap());                                                             \
-        buf_init(item_, alloc_heap());                                                                                 \
-        buf_put(item_, buf_str(&(from).items[i_]));                                                                    \
+static void note_append(struct sessionnote_note *to, const struct lang_strs *transcripts, const struct lang_strs *logs) {
+    for (size_t i = 0; i < transcripts->len; i++) {
+        struct buf *item = DECL_PUSH(to->transcripts, alloc_heap());
+        buf_init(item, alloc_heap());
+        buf_put(item, transcripts->items[i]);
     }
-
-// ---- The outbox's files
-
-// The notes waiting in dir, as Go's filepath.Glob(dir/*.json) lists them: every entry whose name
-// ends in .json, sorted by name, as full paths; none when the folder can't be read.
-static void note_waiting(str dir, struct platform_buf_list *paths) {
-    struct platform_buf_list names;
-    platform_buf_list_init(&names, alloc_heap());
-    struct error err;
-    if (platform_dir_list(dir, &names, &err) == status_ok && names.len > 0) {
-        qsort(names.items, names.len, sizeof *names.items, note_compare);
-        for (size_t i = 0; i < names.len; i++) {
-            str name = buf_str(&names.items[i]);
-            if (name.len >= 5 && str_eq(str_slice(name, name.len - 5, 5), STR(".json"))) {
-                struct buf path;
-                buf_init(&path, alloc_heap());
-                platform_path_join(&path, dir, name);
-                platform_buf_list_push(paths, buf_str(&path));
-                buf_drop(&path);
-            }
-        }
-    }
-    platform_buf_list_drop(&names);
-}
-
-// Go's os.Remove: a file, or an empty folder; a failure is ignored, as the Go ignores it.
-static void note_remove(str path) {
-    struct error err;
-    if (platform_file_remove(path, &err) != status_ok) {
-        (void)platform_dir_remove(path, &err);
+    for (size_t i = 0; i < logs->len; i++) {
+        struct buf *item = DECL_PUSH(to->logs, alloc_heap());
+        buf_init(item, alloc_heap());
+        buf_put(item, logs->items[i]);
     }
 }
 
-// Writes n to a file of its own in the outbox: a .tmp file renamed to .json once whole, named by
-// the time and 8 random bytes so writers running at once never write the same file.
-STATUS static enum status note_keep(struct sessionnote_outbox *o, const struct sessionnote_note *n,
-                                    struct error *err) {
-    str dir = buf_str(&o->dir);
-    if (platform_dir_create_all(dir, err) != status_ok) {
-        return status_failed;
+// Go's errors.Join: each failure a line.
+static void note_join(struct buf *lines, str line) {
+    if (lines->len > 0) {
+        buf_put_byte(lines, '\n');
     }
+    buf_put(lines, line);
+}
+
+// ---- The records
+
+// n as a record, its names borrowed from n: strs holds them, for note_record_drop.
+static void note_record(const struct sessionnote_note *n, struct sessionnote_rec_note *r) {
+    size_t t = n->transcripts.len, l = n->logs.len;
+    str *strs = t + l > 0 ? ALLOC(alloc_heap(), str, t + l) : nullptr;
+    for (size_t i = 0; i < t; i++) {
+        strs[i] = buf_str(&n->transcripts.items[i]);
+    }
+    for (size_t i = 0; i < l; i++) {
+        strs[t + i] = buf_str(&n->logs.items[i]);
+    }
+    *r = (struct sessionnote_rec_note){.transcripts = {strs, t}, .logs = {strs == nullptr ? nullptr : &strs[t], l}};
+}
+
+static void note_record_drop(struct sessionnote_rec_note *r) {
+    if (r->transcripts.items != nullptr) {
+        ALLOC_DROP(alloc_heap(), r->transcripts.items, r->transcripts.len + r->logs.len);
+    }
+}
+
+// A new note's key: the time and 8 random bytes, so writers running at once never take the same one.
+static void note_key(struct buf *key) {
     unsigned char id[8] = {0};
     struct error ignored;
     // A failure leaves the bytes zero, as the Rust's `let _ = getrandom::fill` does.
     (void)platform_random(id, sizeof id, &ignored);
-    struct buf leaf, name, tmp, json, text;
-    buf_init(&leaf, alloc_heap());
-    buf_init(&name, alloc_heap());
-    buf_init(&tmp, alloc_heap());
-    buf_init(&json, alloc_heap());
-    buf_init(&text, alloc_heap());
-    buf_format(&leaf, "%lld-", (long long)platform_unix_ns());
-    for (size_t i = 0; i < sizeof id; i++) {
-        buf_format(&leaf, "%02x", (unsigned)id[i]);
+    buf_format(key, "%lld-", (long long)platform_unix_ns());
+    hex_encode(key, (str){(const char *)id, sizeof id});
+}
+
+// Puts n at key as a new record; true when it is there now (put, or already there).
+STATUS static enum status note_put(struct house_host *h, str key, const struct sessionnote_note *n, struct error *err) {
+    struct sessionnote_rec_note r;
+    note_record(n, &r);
+    uint64_t v = 0;
+    bool stale = false;
+    enum status s = sessionnote_rec_note_put(h, key, &r, &v, &stale, err);
+    note_record_drop(&r);
+    return s == status_ok || stale ? status_ok : status_failed;
+}
+
+// The notes the old outbox folder still holds, made records, each file removed once it is one: a
+// note file that can't be read is removed with a line in o->carried, as a flush said it before, and
+// a half-written .tmp is removed. The folder goes once it is empty.
+static void note_carry_over(struct sessionnote_outbox *o, struct house_host *h) {
+    str dir = buf_str(&o->dir);
+    struct platform_buf_list names;
+    platform_buf_list_init(&names, alloc_heap());
+    struct error err;
+    if (dir.len > 0 && platform_dir_list(dir, &names, &err) == status_ok) {
+        qsort(names.items, names.len, sizeof *names.items, note_compare);
+        for (size_t i = 0; i < names.len; i++) {
+            str name = buf_str(&names.items[i]);
+            struct buf path;
+            buf_init(&path, alloc_heap());
+            platform_path_join(&path, dir, name);
+            if (str_ends_with(name, STR(".tmp"))) {
+                (void)platform_file_remove(buf_str(&path), &err);
+            } else if (str_ends_with(name, STR(".json"))) {
+                struct buf bytes;
+                buf_init(&bytes, alloc_heap());
+                struct sessionnote_note n;
+                if (platform_file_read(buf_str(&path), &bytes, &err) == status_ok &&
+                    decl_json_read(&sessionnote_note_decl, buf_str(&bytes), &n, alloc_heap(), &err) == status_ok) {
+                    if (note_empty(&n) || note_put(h, str_slice(name, 0, name.len - 5), &n, &err) == status_ok) {
+                        (void)platform_file_remove(buf_str(&path), &err);
+                    }
+                    decl_drop(&sessionnote_note_decl, &n);
+                } else if (platform_file_exists(buf_str(&path))) {
+                    struct buf line;
+                    buf_init(&line, alloc_heap());
+                    buf_format(&line, "an unreadable session-index note %.*s: %s", (int)name.len, name.ptr, err.text);
+                    note_join(&o->carried, buf_str(&line));
+                    buf_drop(&line);
+                    (void)platform_file_remove(buf_str(&path), &err);
+                }
+                buf_drop(&bytes);
+            }
+            buf_drop(&path);
+        }
+        (void)platform_dir_remove(dir, &err); // only when it is empty
     }
-    platform_path_join(&name, dir, buf_str(&leaf));
-    buf_put(&tmp, buf_str(&name));
-    buf_put(&tmp, STR(".tmp"));
-    buf_put(&json, buf_str(&name));
-    buf_put(&json, STR(".json"));
-    decl_json_write(&sessionnote_note_decl, n, decl_json_compact, &text);
-    enum status s = platform_file_write(buf_str(&tmp), buf_str(&text), err);
-    if (s == status_ok) {
-        s = platform_file_rename(buf_str(&tmp), buf_str(&json), err);
+    platform_buf_list_drop(&names);
+}
+
+// The house the notes are kept on, at first use: this PC's member unless one was given, its type
+// declared and the old folder carried over. Waited for once; after that, there or not at once.
+static struct house_host *note_house(struct sessionnote_outbox *o, struct error *err) {
+    platform_mutex_lock(&o->house_lock);
+    struct house_host *h = o->house;
+    if (!o->house_ready) {
+        if (h == nullptr) {
+            h = house_pc_host(o->house_waited ? 0 : NOTE_HOUSE_WAIT_MS, err);
+            o->house_waited = true;
+            o->house_pc = h != nullptr;
+        }
+        if (h != nullptr && sessionnote_rec_records_declare(h, err) == status_ok) {
+            note_carry_over(o, h);
+            o->house = h;
+            o->house_ready = true;
+        } else {
+            h = nullptr;
+        }
     }
-    buf_drop(&text);
-    buf_drop(&json);
-    buf_drop(&tmp);
-    buf_drop(&name);
-    buf_drop(&leaf);
+    platform_mutex_unlock(&o->house_lock);
+    if (h != nullptr && o->house_pc && !house_pc_reaches(err)) {
+        return nullptr; // nothing can be changed now: say so rather than wait
+    }
+    return h;
+}
+
+// Keeps n as a record of its own.
+STATUS static enum status note_keep(struct sessionnote_outbox *o, const struct sessionnote_note *n,
+                                    struct error *err) {
+    struct house_host *h = note_house(o, err);
+    if (h == nullptr) {
+        return status_failed;
+    }
+    struct buf key;
+    buf_init(&key, alloc_heap());
+    note_key(&key);
+    enum status s = note_put(h, buf_str(&key), n, err);
+    buf_drop(&key);
     return s;
 }
 
@@ -230,70 +305,87 @@ STATUS static enum status note_post(struct sessionnote_outbox *o, const struct s
 
 // ---- Flushing
 
-// Go's errors.Join: each failure a line.
-static void note_join(struct buf *lines, str line) {
-    if (lines->len > 0) {
-        buf_put_byte(lines, '\n');
-    }
-    buf_put(lines, line);
+// The waiting notes, read on the house's thread: their names merged into all, and the removal of
+// each record as it was read made ready in gone.
+struct note_gathered {
+    struct sessionnote_note all;
+    struct sessionnote_rec_records_change gone;
+    size_t count;
+};
+
+static bool note_each(void *ctx, str key, uint64_t version, const struct sessionnote_rec_note *record) {
+    struct note_gathered *g = ctx;
+    note_append(&g->all, &record->transcripts, &record->logs);
+    sessionnote_rec_note_change_remove(&g->gone, key, version);
+    return ++g->count < NOTE_BATCH;
 }
 
-// Reads the waiting notes into all; a note that can't be read is a line of bad, and removed.
-static void note_gather(const struct platform_buf_list *files, struct sessionnote_note *all, struct buf *bad) {
-    for (size_t i = 0; i < files->len; i++) {
-        str f = buf_str(&files->items[i]);
-        struct buf bytes;
-        buf_init(&bytes, alloc_heap());
-        struct error e;
-        bool read = platform_file_read(f, &bytes, &e) == status_ok;
-        if (!read && !platform_file_exists(f)) {
-            buf_drop(&bytes); // Another writer's flush sent it.
-            continue;
-        }
-        struct sessionnote_note n;
-        if (read && decl_json_read(&sessionnote_note_decl, buf_str(&bytes), &n, alloc_heap(), &e) == status_ok) {
-            NOTE_APPEND(all->transcripts, n.transcripts);
-            NOTE_APPEND(all->logs, n.logs);
-            decl_drop(&sessionnote_note_decl, &n);
-        } else {
-            str base = platform_path_file_name(f);
-            struct buf line;
-            buf_init(&line, alloc_heap());
-            buf_format(&line, "an unreadable session-index note %.*s: %s", (int)base.len, base.ptr, e.text);
-            note_join(bad, buf_str(&line));
-            buf_drop(&line);
-            note_remove(f);
-        }
-        buf_drop(&bytes);
+// Removes what was sent: in one change, or one at a time when another PC's flush removed some first.
+static void note_remove_sent(struct house_host *h, const struct sessionnote_rec_records_change *gone) {
+    bool stale = false;
+    struct error err;
+    if (gone->count == 0 || sessionnote_rec_records_change_apply(h, gone, nullptr, &stale, &err) == status_ok || !stale) {
+        return;
     }
+    for (uint32_t i = 0; i < gone->count; i++) {
+        const struct sessionnote_rec_records_change_item *it = &gone->items[i];
+        str key = str_slice(buf_str(&gone->data), it->key_at, it->key_len);
+        (void)sessionnote_rec_note_remove(h, key, it->version, &stale, &err);
+    }
+}
+
+// One batch: true when it was whole, so there may be more.
+static bool note_flush_batch(struct sessionnote_outbox *o, struct house_host *h, struct buf *bad) {
+    struct note_gathered g = {0};
+    sessionnote_rec_records_change_init(&g.gone, alloc_heap());
+    struct error e;
+    bool more = false;
+    if (sessionnote_rec_note_list(h, alloc_heap(), STR(""), note_each, &g, &e) != status_ok) {
+        struct buf line;
+        buf_init(&line, alloc_heap());
+        buf_format(&line, "reading the session-index notes: %s", e.text);
+        note_join(bad, buf_str(&line));
+        buf_drop(&line);
+    } else if (g.count > 0) {
+        note_distinct(g.all.transcripts.items, &g.all.transcripts.len);
+        note_distinct(g.all.logs.items, &g.all.logs.len);
+        struct note_post why = {0};
+        bool ok = note_empty(&g.all) || note_post(o, &g.all, &why, &e) == status_ok;
+        if (ok || (why.refused && why.status == 400)) {
+            note_remove_sent(h, &g.gone);
+            more = ok && g.count == NOTE_BATCH;
+        }
+        if (!ok) {
+            note_join(bad, error_text(&e));
+        }
+    }
+    sessionnote_rec_records_change_drop(&g.gone);
+    decl_drop(&sessionnote_note_decl, &g.all);
+    return more;
 }
 
 enum status sessionnote_flush(struct sessionnote_outbox *o, struct error *err) {
     platform_mutex_lock(&o->flushing);
-    struct platform_buf_list files;
-    platform_buf_list_init(&files, alloc_heap());
-    note_waiting(buf_str(&o->dir), &files);
-    struct sessionnote_note all = {0};
     struct buf bad;
     buf_init(&bad, alloc_heap());
-    note_gather(&files, &all, &bad);
-    note_distinct(all.transcripts.items, &all.transcripts.len);
-    note_distinct(all.logs.items, &all.logs.len);
-    if (files.len > 0 && !note_empty(&all)) {
-        struct note_post why;
-        struct error sent;
-        bool ok = note_post(o, &all, &why, &sent) == status_ok;
-        if (ok || (why.refused && why.status == 400)) {
-            for (size_t i = 0; i < files.len; i++) {
-                note_remove(buf_str(&files.items[i]));
-            }
-        }
-        if (!ok) {
-            note_join(&bad, error_text(&sent));
+    struct error e;
+    struct house_host *h = note_house(o, &e);
+    platform_mutex_lock(&o->house_lock);
+    if (o->carried.len > 0) {
+        note_join(&bad, buf_str(&o->carried));
+        buf_clear(&o->carried);
+    }
+    platform_mutex_unlock(&o->house_lock);
+    if (h == nullptr) {
+        struct buf line;
+        buf_init(&line, alloc_heap());
+        buf_format(&line, "the session-index notes: %s", e.text);
+        note_join(&bad, buf_str(&line));
+        buf_drop(&line);
+    } else {
+        while (note_flush_batch(o, h, &bad)) {
         }
     }
-    decl_drop(&sessionnote_note_decl, &all);
-    platform_buf_list_drop(&files);
     platform_mutex_unlock(&o->flushing);
     enum status s = bad.len > 0 ? status_failed : status_ok;
     if (s == status_failed) {
@@ -311,6 +403,8 @@ void sessionnote_outbox_init(struct sessionnote_outbox *o, str dir, sessionnote_
     buf_put(&o->dir, dir);
     buf_init(&o->url, alloc_heap());
     buf_put(&o->url, STR(SESSIONNOTE_URL));
+    buf_init(&o->carried, alloc_heap());
+    platform_mutex_init(&o->house_lock);
     platform_mutex_init(&o->flushing);
     platform_mutex_init(&o->wake);
     platform_cond_init(&o->woken);
@@ -322,6 +416,8 @@ void sessionnote_outbox_drop(struct sessionnote_outbox *o) {
     platform_cond_finish(&o->woken);
     platform_mutex_finish(&o->wake);
     platform_mutex_finish(&o->flushing);
+    platform_mutex_finish(&o->house_lock);
+    buf_drop(&o->carried);
     buf_drop(&o->url);
     buf_drop(&o->dir);
 }

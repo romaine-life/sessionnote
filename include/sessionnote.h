@@ -8,6 +8,7 @@
 
 #include "base.h"
 #include "decl.h"
+#include "house.h"
 #include "netclient.h"
 #include "platform/thread.h"
 
@@ -24,15 +25,24 @@ DECL_RECORD(sessionnote_note, SESSIONNOTE_NOTE);
 // A session-index token for this machine, appended to token.
 typedef enum status sessionnote_token_fn(void *ctx, struct buf *token, struct error *err);
 
-// Holds notes session-index hasn't accepted, one file each in dir, so writers running at once
-// never write the same file. Set it up with sessionnote_outbox_init; url and http may be changed
-// before it is used (http is netclient_shared() at first, and isn't freed by the outbox).
+// Holds notes session-index hasn't accepted, one record each on the house's log (ix/house's
+// records, the type sessionnote.note), so writers running at once never write the same one, and
+// every PC holds them. Set it up with sessionnote_outbox_init; url, http and house may be changed
+// before it is used (http is netclient_shared() at first, and isn't freed by the outbox; house is
+// nullptr at first: this PC's member, house_pc_host, found at first use and waited for once, up
+// to 30 s while ix starts). dir is the folder the notes were kept in as files before: the notes
+// left there are made records at first use, and the folder removed (once, for Nelson's own).
 struct sessionnote_outbox {
     struct buf dir;
+    struct house_host *house;
     sessionnote_token_fn *token;
     void *token_ctx;
     struct buf url;
     struct netclient_client *http;
+
+    struct platform_mutex house_lock;
+    bool house_ready, house_waited, house_pc;
+    struct buf carried; // the old folder's unreadable notes, said by the next flush
 
     struct platform_mutex flushing;
     struct platform_mutex wake;
@@ -43,7 +53,7 @@ struct sessionnote_outbox {
     struct error last;
 };
 
-// An outbox in dir sending to session-index.
+// An outbox sending to session-index, carrying over what dir still holds.
 void sessionnote_outbox_init(struct sessionnote_outbox *o, str dir, sessionnote_token_fn *token, void *token_ctx);
 void sessionnote_outbox_drop(struct sessionnote_outbox *o);
 

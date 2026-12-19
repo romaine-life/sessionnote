@@ -1,0 +1,16 @@
+// What sessionnote keeps (src/sessionnote.c), as records on the house's log (ix/house, kb
+// c-world-house-records): the notes session-index hasn't accepted yet. Every PC holds them, and
+// whichever PC's sender flushes next sends them all; session-index reads the files a note names
+// again, so a note sent twice is harmless.
+syntax = "proto3";
+
+package sessionnote;
+
+// sessionnote.note: a note not sent yet, keyed by when it was kept (nanoseconds since 1970) and 8
+// random bytes in hex, so writers keeping notes at once never write the same record.
+message Note {
+  option (record) = true;
+  option (given_key) = true;
+  repeated string transcripts = 1;
+  repeated string logs = 2;
+}
